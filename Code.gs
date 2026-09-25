@@ -242,6 +242,14 @@ function pollOnce_() {
 
     if (msg.voice) {
       flushGroup_(g, props); g = { texts: [], photos: [] };
+      // Если бот ждёт ответа на свою кнопку, голосовое — это ответ,
+      // а не новая задача: расшифровываем и отдаём в общий разбор.
+      if (props.getProperty('await_progress') || props.getProperty('await_result')) {
+        var heard = transcribeVoice_(msg.voice.file_id);
+        if (heard) { send_('Услышал: ' + heard); handle_(heard); }
+        else send_('Не разобрал запись. Напишите текстом.');
+        continue;
+      }
       handleVoice_(msg.voice.file_id, props);
       continue;
     }
@@ -1100,4 +1108,19 @@ function lateForget_(num) {
     delete log[num];
     props.setProperty('late_asked', JSON.stringify(log));
   }
+}
+
+// Чистая расшифровка без разбора: нужна, когда бот уже задал вопрос
+// и ждёт ответ — смысл фразы разберёт та часть, которая этот вопрос задала.
+function transcribeVoice_(fileId) {
+  var blob = tgFileBlob_(fileId);
+  if (!blob) return '';
+  var res = askMulti_(
+    'Расшифруй запись на русском языке дословно. ' +
+    'Верни ТОЛЬКО JSON, без markdown: {"heard":"текст"}.',
+    [
+      { type: 'text', text: 'Расшифруй.' },
+      { type: 'input_audio', input_audio: { data: Utilities.base64Encode(blob.getBytes()), format: 'ogg' } }
+    ]);
+  return (res && res.heard) ? String(res.heard) : '';
 }
