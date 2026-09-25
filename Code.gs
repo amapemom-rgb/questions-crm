@@ -299,12 +299,23 @@ function handleCallback_(cq, props) {
   UrlFetchApp.fetch('https://api.telegram.org/bot' + cfg_('Токен бота') +
     '/answerCallbackQuery?callback_query_id=' + cq.id, { muteHttpExceptions: true });
   if (String(cq.from.id) !== String(cfg_('Мой Telegram ID'))) return;
+
   var m = String(cq.data || '').match(/^res:(\d+)$/);
-  if (!m) return;
-  props.setProperty('await_result', m[1]);
-  send_('Вопрос №' + m[1] + '. Опишите одним сообщением:\n\n' +
-    '— как решился вопрос\n— какие были обстоятельства\n— чем вы руководствовались\n\n' +
-    'Или /cancel, чтобы не отвечать сейчас.');
+  if (m) {
+    props.setProperty('await_result', m[1]);
+    send_('Вопрос №' + m[1] + '. Опишите одним сообщением:\n\n' +
+      '— как решился вопрос\n— какие были обстоятельства\n— чем вы руководствовались\n\n' +
+      'Или /cancel, чтобы не отвечать сейчас.');
+    return;
+  }
+
+  var p = String(cq.data || '').match(/^late:(\d+)$/);
+  if (p) {
+    props.setProperty('await_progress', p[1]);
+    send_('Вопрос №' + p[1] + '. Напишите своими словами, как продвигается ' +
+      'и когда планируете закончить.\n\nЕсли назовёте новый срок — перенесу. ' +
+      'Или /cancel.');
+  }
 }
 
 function handle_(text) {
@@ -317,7 +328,17 @@ function handle_(text) {
     props.deleteProperty('route');
     props.deleteProperty('queue');
     props.deleteProperty('await_result');
+    props.deleteProperty('await_progress');
     send_('Отменил.');
+    return;
+  }
+
+  // Ответ про ход работы: модель вынимает из фразы новый срок и заметку.
+  // Записываем сразу, без «да/нет» — человек уже нажал кнопку.
+  var progress = props.getProperty('await_progress');
+  if (progress && t.charAt(0) !== '/') {
+    props.deleteProperty('await_progress');
+    applyProgress_(Number(progress), t);
     return;
   }
 
@@ -859,7 +880,7 @@ function checkReminders() {
   var all = rows_(), today = new Date();
   today.setHours(0, 0, 0, 0);
   var quiet = Number(cfg_('Дней без движения')) || 5;
-  var late = [], stuck = [];
+  var stuck = [];
 
   for (var i = 0; i < all.length; i++) {
     var r = all[i];
@@ -869,19 +890,41 @@ function checkReminders() {
       if (!String(r[7] || '').trim()) watchAdd_(Number(r[0]), Date.now());
       continue;
     }
-    if (r[5] && new Date(r[5]) < today) {
-      late.push('№' + r[0] + ' ' + r[2] + ' (срок ' + fmt_(r[5]) + ')');
-      continue;
-    }
+    // Просроченные больше не идут общим списком: по каждому отдельный
+    // разговор с кнопкой, иначе одинаковая простыня каждое утро
+    // перестаёт читаться вместе с важным.
+    if (r[5] && new Date(r[5]) < today) { askAboutLate_(r); continue; }
+
     if (daysQuiet_(r) >= quiet) {
       stuck.push('№' + r[0] + ' ' + r[2] + ' (тишина ' + daysQuiet_(r) + ' дн.)');
     }
   }
 
-  var msg = [];
-  if (late.length) msg.push('<b>ПРОСРОЧЕНО:</b>\n' + late.join('\n'));
-  if (stuck.length) msg.push('<b>ЗАВИСЛО:</b>\n' + stuck.join('\n'));
-  if (msg.length) send_(msg.join('\n\n'));
+  if (stuck.length) send_('<b>ЗАВИСЛО:</b>\n' + stuck.join('\n'));
+}
+
+// Спросил — замолчал. Повторяем не раньше чем через 3 дня, а по вопросам
+// в статусе «Ждёт ответа» — раз в неделю: там ждут не нас, и дёргать
+// человека каждый день не за что.
+function askAboutLate_(r) {
+  var num = Number(r[0]);
+  var waiting = (r[4] === 'Ждёт ответа');
+  var gapDays = waiting ? 7 : 3;
+
+  var props = PropertiesService.getScriptProperties();
+  var log = JSON.parse(props.getProperty('late_asked') || '{}');
+  var last = Number(log[num] || 0);
+  if (last && Date.now() - last < gapDays * 86400000) return;
+
+  var text = waiting
+    ? 'Вопрос <b>№' + num + '</b> ждёт ответа, а срок ' + fmt_(r[5]) + ' уже прошёл.\n\n' +
+      r[2] + '\n\nОт кого ждём и не пора ли поторопить?'
+    : 'Срок по вопросу <b>№' + num + '</b> прошёл (' + fmt_(r[5]) + ').\n\n' +
+      r[2] + '\n\nКак продвигается и когда планируете закончить?';
+
+  sendWithButton_(text, 'Ответить', 'late:' + num);
+  log[num] = Date.now();
+  props.setProperty('late_asked', JSON.stringify(log));
 }
 
 /* ================== РАСПИСАНИЯ ================== */
@@ -1015,4 +1058,46 @@ function createInstructions() {
   }
   sh.setHiddenGridlines(true);
   return 'Лист ИНСТРУКЦИИ обновлён';
+}
+
+// Ответ про ход работы разбирает модель: из живой фразы нужно вынуть
+// две вещи — новый срок и что именно сказал человек. Срок пишем в таблицу,
+// фразу в журнал, чтобы через месяц было видно не «просрочено трижды»,
+// а почему именно.
+function applyProgress_(num, text) {
+  var row = findRow_(num);
+  if (!row) return send_('Вопрос №' + num + ' не найден.');
+
+  var sys = 'Сегодня ' + fmt_(new Date()) + '. Человек отвечает, как продвигается ' +
+    'его рабочий вопрос. Верни ТОЛЬКО JSON, без markdown: ' +
+    '{"due":"дд.мм.гггг или пусто","note":"краткая суть ответа для журнала"}. ' +
+    'due заполняй, только если человек назвал срок — словами тоже ' +
+    '(«до пятницы», «на следующей неделе», «завтра»): переведи в дату. ' +
+    'Если срока нет — оставь пусто. note пиши от первого лица, коротко.';
+
+  var res = ask_(sys, text);
+  var note = (res && res.note) ? res.note : text;
+  var due = res ? parseDue_(res.due) : null;
+
+  sheet_('Журнал').appendRow([num, new Date(), note]);
+  var out = 'Записал в журнал вопроса №' + num + '.';
+
+  if (due) {
+    sheet_('Вопросы').getRange(row, 6).setValue(due);
+    // Новый срок обнуляет счётчик вопросов: бот вернётся к теме,
+    // только когда и этот срок пройдёт.
+    lateForget_(num);
+    out += '\nСрок перенёс на ' + fmt_(due) + '.';
+  }
+  touch_(row);
+  send_(out);
+}
+
+function lateForget_(num) {
+  var props = PropertiesService.getScriptProperties();
+  var log = JSON.parse(props.getProperty('late_asked') || '{}');
+  if (log[num]) {
+    delete log[num];
+    props.setProperty('late_asked', JSON.stringify(log));
+  }
 }
