@@ -200,8 +200,12 @@ function pollUpdates() {
     ensureTriggers_();
     watchTick_();
     if (!pollOnce_()) return;
+    // Google убивает скрипт на шестой минуте. Если досидеть до лимита,
+    // выполнение обрывается прямо посреди обработки и сообщение теряется,
+    // поэтому выходим заранее — следующий запуск подхватит через минуту.
+    var hardStop = Date.now() + 210000;
     var until = Date.now() + 180000;
-    while (Date.now() < until) {
+    while (Date.now() < until && Date.now() < hardStop) {
       Utilities.sleep(10000);
       watchTick_();
       if (pollOnce_()) until = Date.now() + 180000;
@@ -223,12 +227,12 @@ function pollOnce_() {
   if (!data.ok || !data.result.length) return false;
 
   var handled = false, g = { texts: [], photos: [] }, lastDate = 0;
+  var maxId = offset;
 
-  for (var i = 0; i < data.result.length; i++) {
-    var u = data.result[i];
-    // offset двигаем ДО обработки: упавшее сообщение не должно
-    // повторяться бесконечно на каждом цикле.
-    props.setProperty('offset', String(u.update_id + 1));
+  try {
+    for (var i = 0; i < data.result.length; i++) {
+      var u = data.result[i];
+      maxId = u.update_id + 1;
 
     if (u.callback_query) {
       handled = true;
@@ -273,6 +277,12 @@ function pollOnce_() {
   }
 
   flushGroup_(g, props);
+  } finally {
+    // Отметку о прочитанном ставим в самом конце. Если Google оборвёт
+    // выполнение посреди разбора, сообщение останется в Telegram
+    // и следующий запуск возьмёт его заново, а не потеряет.
+    props.setProperty('offset', String(maxId));
+  }
   return handled;
 }
 
