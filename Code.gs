@@ -578,7 +578,16 @@ function aiApplyAll_(acts) {
   var lastNum = 0, done = 0;
   for (var i = 0; i < acts.length; i++) {
     var a = acts[i] || {};
-    if (a.action === 'new') { lastNum = addQuestion_(a.text, a.tags, a.due); done++; continue; }
+    if (a.action === 'new') {
+      lastNum = addQuestion_(a.text, a.tags, a.due);
+      // Подробности не лезут в строку списка, но и терять их нельзя:
+      // кладём первой заметкой в журнал этого же вопроса.
+      if (a.details && String(a.details).trim()) {
+        sheet_('Журнал').appendRow([lastNum, new Date(), String(a.details).trim()]);
+      }
+      done++;
+      continue;
+    }
     if (a.action === 'note') { addNote_(Number(a.num) || lastNum, a.text); done++; continue; }
     if (a.action === 'status') { setStatus_(Number(a.num) || lastNum, a.status); done++; continue; }
     if (a.action === 'close') { closeQ_(Number(a.num) || lastNum, a.text); done++; continue; }
@@ -610,8 +619,13 @@ function routeRules_(intro) {
     (list.join('\n') || 'нет') + '\n\n' +
     'Верни ТОЛЬКО JSON, без markdown: {"actions":[ ... ]} либо {"ask":"один короткий вопрос"}.\n' +
     'Каждый элемент actions: {"action":"new|note|status|close|find","num":число или null,' +
-    '"text":"строка","tags":"через запятую","due":"дд.мм.гггг или пусто",' +
+    '"text":"строка","details":"строка","tags":"через запятую","due":"дд.мм.гггг или пусто",' +
     '"status":"Новый|В работе|Ждёт ответа|Закрыт или пусто","words":["корень"]}.\n\n' +
+    'ДЛИНА: для new поле text — это строка списка, максимум 12 слов, ' +
+    'по делу и в повелительном наклонении. Всё остальное — кто поручил, цифры, ' +
+    'названия разделов, что с чем сравнить, на что обратить внимание — клади в details ' +
+    'и ничего не выбрасывай. details пиши связно, не куском стенограммы. ' +
+    'Если подробностей нет, details оставь пустым.\n' +
     'ПЕРЕСЫЛКА С КОММЕНТАРИЕМ: если есть строка «Переслано от ...» и рядом текст человека — ' +
     'это ОДНА задача. Суть берётся из пересланного, а текст человека — пояснение к ней: ' +
     'срок, что сделать по итогам, уточнение. Не делай из комментария отдельную задачу. ' +
@@ -665,7 +679,8 @@ function nextPending_(props) {
 
 function describe_(r) {
   if (r.action === 'new') return 'Новый вопрос: ' + r.text +
-    (r.tags ? '\nТеги: ' + r.tags : '') + (r.due ? '\nСрок: ' + r.due : '');
+    (r.tags ? '\nТеги: ' + r.tags : '') + (r.due ? '\nСрок: ' + r.due : '') +
+    (r.details && String(r.details).trim() ? '\nПодробности уйдут в журнал.' : '');
   if (r.action === 'note') return 'Заметка к №' + r.num + ': ' + r.text;
   if (r.action === 'status') return 'Вопрос №' + r.num + ' → статус «' + r.status + '»';
   if (r.action === 'close') return 'Закрыть №' + r.num + '. Итог: ' + r.text;
