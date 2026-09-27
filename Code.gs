@@ -245,16 +245,22 @@ function pollOnce_() {
     handled = true;
 
     if (msg.voice) {
-      flushGroup_(g, props); g = { texts: [], photos: [] };
-      // Если бот ждёт ответа на свою кнопку, голосовое — это ответ,
-      // а не новая задача: расшифровываем и отдаём в общий разбор.
+      // Голосовое всегда превращаем в текст и кладём в общую пачку.
+      // Отдельная ветка разбора затирала предложение, собранное из текста,
+      // и одно из двух сообщений молча пропадало.
+      var heard = transcribeVoice_(msg.voice.file_id);
+      if (!heard) { send_('Не разобрал запись. Напишите текстом.'); continue; }
+      send_('Услышал: ' + heard);
       if (props.getProperty('await_progress') || props.getProperty('await_result')) {
-        var heard = transcribeVoice_(msg.voice.file_id);
-        if (heard) { send_('Услышал: ' + heard); handle_(heard); }
-        else send_('Не разобрал запись. Напишите текстом.');
+        flushGroup_(g, props); g = { texts: [], photos: [] };
+        handle_(heard);
         continue;
       }
-      handleVoice_(msg.voice.file_id, props);
+      if (g.texts.length && msg.date - lastDate > 30) {
+        flushGroup_(g, props); g = { texts: [], photos: [] };
+      }
+      lastDate = msg.date;
+      g.texts.push(voiceWithAuthor_(msg, heard));
       continue;
     }
 
@@ -380,18 +386,25 @@ function handle_(text) {
     if (/^(да|ага|ок|окей|верно|записывай)$/i.test(t)) {
       props.deleteProperty('pending');
       aiApplyAll_(JSON.parse(pending));
-      queueNext_(props);
+      if (!nextPending_(props)) queueNext_(props);
       return;
     }
     if (/^(нет|не надо|отмена)$/i.test(t)) {
       props.deleteProperty('pending');
       send_('Не записал.');
-      queueNext_(props);
+      if (!nextPending_(props)) queueNext_(props);
       return;
     }
     // Сообщение, пришедшее во время ожидания, раньше просто пропадало.
     queuePush_(props, t);
     send_('Принял, разберу следующим. Сначала: да или нет?');
+    return;
+  }
+
+  // Одинокое «да» без ожидания — обычно второе подтверждение подряд.
+  // Отдавать его модели бессмысленно: она начинает переспрашивать.
+  if (/^(да|ага|ок|окей|верно|нет|не надо|отмена)$/i.test(t)) {
+    send_('Подтверждать нечего — я ничего не жду.');
     return;
   }
 
@@ -623,8 +636,31 @@ function applyRouteResult_(res, text, props) {
     searchStep_({ q: text, words: acts[0].words || [] }, '', props);
     return;
   }
+  proposePending_(acts, props);
+}
+
+// Новое предложение не затирает старое: пока не ответили «да/нет»,
+// следующий разбор ждёт очереди, иначе первая задача теряется молча.
+function proposePending_(acts, props) {
+  if (props.getProperty('pending')) {
+    var more = JSON.parse(props.getProperty('pending_more') || '[]');
+    more.push(acts);
+    props.setProperty('pending_more', JSON.stringify(more));
+    send_('Есть ещё одна запись — покажу, как ответите на предыдущую.');
+    return;
+  }
   props.setProperty('pending', JSON.stringify(acts));
   send_(describeAll_(acts) + '\n\nЗаписать? да / нет');
+}
+
+function nextPending_(props) {
+  var more = JSON.parse(props.getProperty('pending_more') || '[]');
+  if (!more.length) return false;
+  var acts = more.shift();
+  props.setProperty('pending_more', JSON.stringify(more));
+  props.setProperty('pending', JSON.stringify(acts));
+  send_(describeAll_(acts) + '\n\nЗаписать? да / нет');
+  return true;
 }
 
 function describe_(r) {
@@ -691,26 +727,10 @@ function tgFileBlob_(fileId) {
     { muteHttpExceptions: true }).getBlob();
 }
 
-// Голосовое уходит в модель целиком, без отдельного распознавания:
-// одна модель и слышит, и сразу разбирает — меньше сервисов и ключей.
-function handleVoice_(fileId, props) {
-  var blob = tgFileBlob_(fileId);
-  if (!blob) return send_('Не смог забрать голосовое из Telegram.');
-
-  var sys = routeRules_('Прослушай запись на русском. Говорит владелец списка рабочих вопросов.') +
-    '\nДобавь в каждый элемент actions поле "heard" — что услышал дословно.';
-  var content = [
-    { type: 'text', text: 'Разбери эту запись.' },
-    { type: 'input_audio', input_audio: { data: Utilities.base64Encode(blob.getBytes()), format: 'ogg' } }
-  ];
-
-  var res = askMulti_(sys, content);
-  if (!res) return send_('Модель не разобрала запись. Попробуйте текстом.');
-
-  var heard = (res.actions && res.actions[0] && res.actions[0].heard) || '';
-  if (heard) send_('Услышал: ' + heard);
-  applyRouteResult_(res, heard || 'голосовое сообщение', props);
-}
+// Голосовые больше не разбираются отдельной веткой: запись сначала
+// расшифровывается в текст (transcribeVoice_) и попадает в общую пачку
+// вместе с текстовыми сообщениями. Так комментарий и пересланная запись
+// читаются как одно целое, а не как два независимых задания.
 
 // Скриншот переписки — просто другой способ принести поручение,
 // логика «одна задача или несколько» та же, что для текста.
@@ -1133,4 +1153,19 @@ function transcribeVoice_(fileId) {
       { type: 'input_audio', input_audio: { data: Utilities.base64Encode(blob.getBytes()), format: 'ogg' } }
     ]);
   return (res && res.heard) ? String(res.heard) : '';
+}
+
+// Пересланное голосовое тоже несёт автора: без пометки в журнале
+// останется поручение без следа, от кого оно пришло.
+function voiceWithAuthor_(msg, heard) {
+  var from = null;
+  if (msg.forward_from) {
+    from = [msg.forward_from.first_name, msg.forward_from.last_name].join(' ').trim();
+  } else if (msg.forward_origin && msg.forward_origin.sender_user) {
+    from = [msg.forward_origin.sender_user.first_name,
+            msg.forward_origin.sender_user.last_name].join(' ').trim();
+  } else if (msg.forward_sender_name) {
+    from = msg.forward_sender_name;
+  }
+  return from ? ('Переслано от ' + from + ' (голосом): ' + heard) : heard;
 }
