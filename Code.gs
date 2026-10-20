@@ -598,6 +598,8 @@ function aiApplyAll_(acts) {
     if (a.action === 'note') { addNote_(Number(a.num) || lastNum, a.text); done++; continue; }
     if (a.action === 'status') { setStatus_(Number(a.num) || lastNum, a.status); done++; continue; }
     if (a.action === 'close') { closeQ_(Number(a.num) || lastNum, a.text); done++; continue; }
+    if (a.action === 'sheet_new') { createUserSheet_(a.sheet || a.text, a.columns); done++; continue; }
+    if (a.action === 'column_add') { addColumns_(a.sheet, a.columns); done++; continue; }
   }
   if (!done) send_('Ничего не записал: не распознал, что именно сохранять. Пришлите ещё раз.');
 }
@@ -625,9 +627,13 @@ function routeRules_(intro) {
   return intro + ' Сегодня ' + fmt_(new Date()) + '. Открытые вопросы:\n' +
     (list.join('\n') || 'нет') + '\n\n' +
     'Верни ТОЛЬКО JSON, без markdown: {"actions":[ ... ]} либо {"ask":"один короткий вопрос"}.\n' +
-    'Каждый элемент actions: {"action":"new|note|status|close|find|answer|rule","num":число или null,' +
+    'Каждый элемент actions: {"action":"new|note|status|close|find|answer|rule|sheet_new|column_add",' +
+    '"num":число или null,"sheet":"имя листа","columns":["колонка"],' +
     '"text":"строка","details":"строка","tags":"через запятую","due":"дд.мм.гггг или пусто",' +
     '"status":"Новый|В работе|Ждёт ответа|Закрыт или пусто","words":["корень"]}.\n\n' +
+    'sheet_new — просят завести новый лист: в sheet имя, в columns названия колонок.\n' +
+    'column_add — просят добавить колонку: в sheet имя листа, в columns что добавить. ' +
+    'Колонки добавляются только в конец листа, вставить в середину нельзя.\n' +
     'answer — человек просит не записать, а ПОМОЧЬ: написать промпт для другой нейросети, ' +
     'разобрать историю вопроса, предложить план, дать совет, что-то объяснить. ' +
     'Для answer заполни num (если речь о конкретном вопросе) и words (корни слов для поиска), ' +
@@ -709,6 +715,10 @@ function describe_(r) {
   if (r.action === 'note') return 'Заметка к №' + r.num + ': ' + r.text;
   if (r.action === 'status') return 'Вопрос №' + r.num + ' → статус «' + r.status + '»';
   if (r.action === 'close') return 'Закрыть №' + r.num + '. Итог: ' + r.text;
+  if (r.action === 'sheet_new') return 'Новый лист «' + (r.sheet || r.text) + '»' +
+    (r.columns && r.columns.length ? '\nКолонки: ' + r.columns.join(', ') : '');
+  if (r.action === 'column_add') return 'В лист «' + r.sheet + '» добавить колонки: ' +
+    ((r.columns || []).join(', ') || '—') + '\n(встанут в конец, существующее не сдвинется)';
   return 'Непонятно';
 }
 
@@ -1309,4 +1319,47 @@ function keepAnswer_(num, props) {
   if (Number(a.num) !== Number(num)) return send_('Нечего сохранять.');
   props.deleteProperty('last_answer');
   addNote_(Number(num), String(a.text).replace(/<[^>]+>/g, ''));
+}
+
+/* ================== ОПЕРАЦИИ С ТАБЛИЦЕЙ ================== */
+
+// Эти листы держат на себе весь скрипт: порядок колонок в них жёсткий,
+// и вставка столбца в середину ломает систему целиком. Поэтому создавать
+// и перестраивать их боту нельзя — только дописывать колонку в конец.
+var SYSTEM_SHEETS = ['Вопросы', 'Журнал', 'Настройки', 'Промпт', 'ИНСТРУКЦИИ'];
+
+function createUserSheet_(name, columns) {
+  name = String(name || '').trim();
+  if (!name) return send_('Не понял, как назвать лист.');
+  if (SYSTEM_SHEETS.indexOf(name) !== -1) {
+    return send_('Лист «' + name + '» рабочий, его трогать нельзя. Назовите новый иначе.');
+  }
+  var ss = SpreadsheetApp.openById(SS_ID);
+  if (ss.getSheetByName(name)) return send_('Лист «' + name + '» уже есть.');
+
+  var sh = ss.insertSheet(name);
+  var cols = (columns || []).filter(function (c) { return String(c || '').trim(); });
+  if (cols.length) {
+    sh.getRange(1, 1, 1, cols.length).setValues([cols])
+      .setFontWeight('bold').setBackground('#e8eaed');
+    sh.setFrozenRows(1);
+    for (var i = 0; i < cols.length; i++) sh.setColumnWidth(i + 1, 200);
+  }
+  send_('Создал лист «' + name + '»' + (cols.length ? ' с колонками: ' + cols.join(', ') : '') + '.');
+}
+
+function addColumns_(name, columns) {
+  name = String(name || '').trim();
+  var sh = sheet_(name);
+  if (!sh) return send_('Листа «' + name + '» нет.');
+  var cols = (columns || []).filter(function (c) { return String(c || '').trim(); });
+  if (!cols.length) return send_('Не понял, какую колонку добавить.');
+
+  // Пишем строго за последней занятой колонкой: так существующие формулы
+  // и привязки скрипта к номерам колонок остаются в силе.
+  var start = sh.getLastColumn() + 1;
+  sh.getRange(1, start, 1, cols.length).setValues([cols])
+    .setFontWeight('bold').setBackground('#e8eaed');
+  for (var i = 0; i < cols.length; i++) sh.setColumnWidth(start + i, 200);
+  send_('Добавил в лист «' + name + '» колонки: ' + cols.join(', ') + '.');
 }
