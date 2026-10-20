@@ -12,6 +12,7 @@ function setup() {
   createQuestions_(ss);
   createLog_(ss);
   createSettings_(ss);
+  createPromptSheet_(ss);
   ss.setSpreadsheetTimeZone('Europe/Samara');
   createInstructions();
   return 'Таблица готова';
@@ -90,6 +91,8 @@ function createSettings_(ss) {
 function ensureSettings_() {
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('settings_delay_added')) return;
+  var ss = SpreadsheetApp.openById(SS_ID);
+  createPromptSheet_(ss);
   var sh = sheet_('Настройки');
   var have = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return r[0]; });
   if (have.indexOf('Часов до вопроса об итоге') === -1) {
@@ -339,7 +342,11 @@ function handleCallback_(cq, props) {
     send_('Вопрос №' + p[1] + '. Напишите своими словами, как продвигается ' +
       'и когда планируете закончить.\n\nЕсли назовёте новый срок — перенесу. ' +
       'Или /cancel.');
+    return;
   }
+
+  var k = String(cq.data || '').match(/^keep:(\d+)$/);
+  if (k) keepAnswer_(k[1], props);
 }
 
 function handle_(text) {
@@ -618,9 +625,15 @@ function routeRules_(intro) {
   return intro + ' Сегодня ' + fmt_(new Date()) + '. Открытые вопросы:\n' +
     (list.join('\n') || 'нет') + '\n\n' +
     'Верни ТОЛЬКО JSON, без markdown: {"actions":[ ... ]} либо {"ask":"один короткий вопрос"}.\n' +
-    'Каждый элемент actions: {"action":"new|note|status|close|find","num":число или null,' +
+    'Каждый элемент actions: {"action":"new|note|status|close|find|answer|rule","num":число или null,' +
     '"text":"строка","details":"строка","tags":"через запятую","due":"дд.мм.гггг или пусто",' +
     '"status":"Новый|В работе|Ждёт ответа|Закрыт или пусто","words":["корень"]}.\n\n' +
+    'answer — человек просит не записать, а ПОМОЧЬ: написать промпт для другой нейросети, ' +
+    'разобрать историю вопроса, предложить план, дать совет, что-то объяснить. ' +
+    'Для answer заполни num (если речь о конкретном вопросе) и words (корни слов для поиска), ' +
+    'в text положи саму просьбу. Ничего в таблицу при этом не пишется.\n' +
+    'rule — человек задаёт правило моего поведения на будущее («всегда...», «больше не...», ' +
+    '«запомни, что...»). В text положи формулировку правила.\n' +
     'ДЛИНА: для new поле text — это строка списка, максимум 12 слов, ' +
     'по делу и в повелительном наклонении. Всё остальное — кто поручил, цифры, ' +
     'названия разделов, что с чем сравнить, на что обратить внимание — клади в details ' +
@@ -634,7 +647,8 @@ function routeRules_(intro) {
     'Несколько элементов в actions — только если в сообщении явно разные, не связанные дела.\n' +
     'note — только когда текст явно продолжает конкретный существующий вопрос.\n' +
     'find — человек спрашивает о прошлом; заполни words корнями слов с синонимами.\n' +
-    'ask — если не уверен, новая это задача или заметка, или к какому вопросу относится.';
+    'ask — если не уверен, новая это задача или заметка, или к какому вопросу относится.' +
+    promptRules_();
 }
 
 function applyRouteResult_(res, text, props) {
@@ -648,6 +662,17 @@ function applyRouteResult_(res, text, props) {
 
   if (acts.length === 1 && acts[0].action === 'find') {
     searchStep_({ q: text, words: acts[0].words || [] }, '', props);
+    return;
+  }
+
+  // Просьба помочь и новое правило выполняются сразу: в таблицу с задачами
+  // они ничего не пишут, подтверждать нечего.
+  if (acts.length === 1 && acts[0].action === 'answer') {
+    answerStep_(acts[0], text, props);
+    return;
+  }
+  if (acts.length === 1 && acts[0].action === 'rule') {
+    addPromptRule_('Правило', acts[0].text || text);
     return;
   }
   proposePending_(acts, props);
@@ -1183,4 +1208,105 @@ function voiceWithAuthor_(msg, heard) {
     from = msg.forward_sender_name;
   }
   return from ? ('Переслано от ' + from + ' (голосом): ' + heard) : heard;
+}
+
+/* ================== ЛИСТ «ПРОМПТ» ================== */
+
+// Правила поведения бота живут в таблице, а не в коде: так их видно,
+// и менять их можно словами — через бота или руками, без правки скрипта.
+function createPromptSheet_(ss) {
+  if (ss.getSheetByName('Промпт')) return;
+  var sh = ss.insertSheet('Промпт');
+  sh.getRange(1, 1, 1, 2).setValues([['Раздел', 'Текст']])
+    .setFontWeight('bold').setBackground('#e8eaed');
+  sh.getRange(2, 1, 4, 2).setValues([
+    ['Роль', 'Ты помощник по рабочим вопросам: ведёшь список задач, отвечаешь на просьбы, помогаешь разобраться.'],
+    ['Стиль ответов', 'Коротко и по делу, по-русски, без вводных фраз и извинений.'],
+    ['Можно', 'Отвечать на вопросы по истории задач, писать промпты для других нейросетей, предлагать план действий.'],
+    ['Нельзя', 'Менять структуру листов «Вопросы» и «Журнал», удалять строки и листы, выдумывать факты, которых нет в таблице.']
+  ]);
+  sh.setColumnWidth(1, 180);
+  sh.setColumnWidth(2, 760);
+  sh.getRange(1, 1, 200, 2).setWrap(true).setVerticalAlignment('top');
+  sh.getRange(2, 1, 200, 1).setFontWeight('bold');
+}
+
+// Содержимое листа подмешиваем в каждое задание модели.
+// Пустые строки пропускаем, чтобы случайный пробел не ломал правила.
+function promptRules_() {
+  var sh = sheet_('Промпт');
+  if (!sh || sh.getLastRow() < 2) return '';
+  var v = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues(), out = [];
+  for (var i = 0; i < v.length; i++) {
+    var k = String(v[i][0] || '').trim(), t = String(v[i][1] || '').trim();
+    if (k && t) out.push(k + ': ' + t);
+  }
+  return out.length ? ('\n\nПРАВИЛА ИЗ ТАБЛИЦЫ (их задал владелец, они важнее общих):\n' + out.join('\n')) : '';
+}
+
+// Новое правило дописывает сам бот по просьбе владельца — это и есть
+// «самообучение»: следующий разбор уже читает лист с новой строкой.
+function addPromptRule_(section, text) {
+  var ss = SpreadsheetApp.openById(SS_ID);
+  createPromptSheet_(ss);
+  ss.getSheetByName('Промпт').appendRow([section || 'Правило', text]);
+  send_('Записал правило в лист «Промпт»:\n' + (section || 'Правило') + ' — ' + text);
+}
+
+/* ================== ПОМОЩЬ ПО ВОПРОСУ ================== */
+
+// Второй заход к модели: первый понял, что человек просит помощь,
+// а теперь ей нужна вся история вопроса, чтобы ответить по существу.
+function answerStep_(act, original, props) {
+  var num = Number(act.num) || 0;
+  var rowsForContext = num ? [] : pickRows_(act.words || []);
+  if (num) {
+    var row = findRow_(num);
+    if (row) rowsForContext = [sheet_('Вопросы').getRange(row, 1, 1, 8).getValues()[0]];
+  }
+
+  var nums = [], lines = [];
+  for (var i = 0; i < rowsForContext.length; i++) {
+    var r = rowsForContext[i];
+    if (!r[0]) continue;
+    nums.push(Number(r[0]));
+    lines.push('№' + r[0] + ' [' + r[4] + '] ' + r[2] +
+      (r[3] ? ' | теги: ' + r[3] : '') +
+      ' | заведён ' + fmt_(r[1]) +
+      ' | срок ' + (r[5] ? fmt_(r[5]) : 'нет') +
+      (r[7] ? ' | итог: ' + r[7] : ' | итога нет'));
+  }
+  var notes = notesFor_(nums);
+
+  var sys = 'Ты помощник владельца списка рабочих вопросов. Сегодня ' + fmt_(new Date()) + '.\n\n' +
+    'ВОПРОСЫ:\n' + (lines.join('\n') || 'нет') +
+    '\n\nЗАМЕТКИ ИЗ ЖУРНАЛА:\n' + (notes.join('\n') || 'нет') + '\n\n' +
+    'Выполни просьбу человека, опираясь на эту историю. Отвечай по-русски, по делу, ' +
+    'без вводных фраз. Если просят промпт для другой нейросети — напиши готовый текст, ' +
+    'который можно скопировать целиком, и отдельной строкой перечисли, что к нему приложить. ' +
+    'Если данных в истории не хватает — скажи, чего именно не хватает.\n' +
+    'Верни ТОЛЬКО JSON, без markdown: {"reply":"твой ответ"}. ' +
+    'Внутри reply разрешены переносы строк и теги b и i, другой разметки не используй.' +
+    promptRules_();
+
+  var res = ask_(sys, act.text || original);
+  if (!res || !res.reply) return send_('Не смог собрать ответ. Переформулируйте просьбу.');
+
+  // Ответ может пригодиться в деле, поэтому сразу предлагаем положить
+  // его в журнал — но только по кнопке, чтобы не засорять историю.
+  if (num) {
+    props.setProperty('last_answer', JSON.stringify({ num: num, text: res.reply }));
+    sendWithButton_(res.reply, 'Сохранить в журнал №' + num, 'keep:' + num);
+  } else {
+    send_(res.reply);
+  }
+}
+
+function keepAnswer_(num, props) {
+  var saved = props.getProperty('last_answer');
+  if (!saved) return send_('Нечего сохранять.');
+  var a = JSON.parse(saved);
+  if (Number(a.num) !== Number(num)) return send_('Нечего сохранять.');
+  props.deleteProperty('last_answer');
+  addNote_(Number(num), String(a.text).replace(/<[^>]+>/g, ''));
 }
