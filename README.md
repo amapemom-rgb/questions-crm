@@ -1,5 +1,15 @@
 # Контроль вопросов
 
+> **EN — Problem → Solution → Result**
+> - **Problem:** work questions, requests and follow-ups get lost in chats and memory; it is hard to see what was promised, to whom, and what is still open.
+> - **Solution:** a lightweight mini-CRM built with AI assistants: a Google Sheet as the register, a Telegram bot for quick input (text, voice, forwarded messages, screenshots) and AI that turns a free-form phrase into a structured entry, with confirmation before anything is saved.
+> - **Result:** every question is tracked from request to outcome, overdue and stalled items are flagged by reminders, and the outcome of any question can be found in seconds.
+>
+> **RU — Задача → Решение → Результат**
+> - **Задача:** рабочие вопросы, просьбы и договорённости теряются в переписке и памяти; трудно понять, что кому обещано и что ещё не закрыто.
+> - **Решение:** лёгкая мини-CRM, собранная с помощью ИИ-ассистентов: Google Таблица как реестр, Telegram-бот для быстрого ввода (текст, голос, пересылка, скриншот) и ИИ, который превращает свободную фразу в структурированную запись — с подтверждением перед сохранением.
+> - **Результат:** каждый вопрос ведётся от запроса до итога, просроченные и зависшие подсвечиваются напоминаниями, а чем закончился любой вопрос, можно найти за секунды.
+
 Мини-CRM для рабочих вопросов: Google Таблица + Telegram-бот + ИИ-разбор свободной речи.
 Весь код живёт в Google Apps Script, своего сервера не нужно.
 
